@@ -1,92 +1,62 @@
-import os
-import time
-import tempfile
-import joblib
-import librosa
+from flask import Flask, request, jsonify
+from flask_cors import CORS
+import pickle
 import numpy as np
-import tensorflow as tf
-from flask import Flask, request, jsonify, render_template
+import os
 
 app = Flask(__name__)
-
-# Load model and scaler once at startup
-model = tf.keras.models.load_model("mimii_fault_ann.keras")
-scaler = joblib.load("scaler.pkl")
+CORS(app) 
 
 
-def extract_features(file_path):
-    y, sr = librosa.load(file_path, sr=16000, mono=True)
-    y, _ = librosa.effects.trim(y, top_db=30)
-    if np.max(np.abs(y)) > 0:
-        y = y / np.max(np.abs(y))
+current_dir = os.path.dirname(os.path.realpath(__name__))
+model_path = os.path.join(current_dir, 'model.pkl')
+with open(model_path, 'rb') as f:
+    data = pickle.load(f)
+    model = data['model']
+    scaler = data['scaler']
 
-    # 20 MFCCs (40 features: 20 means + 20 stds)
-    mfccs = librosa.feature.mfcc(y=y, sr=sr, n_mfcc=20)
-    mfcc_mean = np.mean(mfccs, axis=1)
-    mfcc_std = np.std(mfccs, axis=1)
-
-    # Energy & Spectral features (10 features: 5 means + 5 stds)
-    rms = librosa.feature.rms(y=y)
-    zcr = librosa.feature.zero_crossing_rate(y=y)
-    centroid = librosa.feature.spectral_centroid(y=y, sr=sr)
-    bandwidth = librosa.feature.spectral_bandwidth(y=y, sr=sr)
-    rolloff = librosa.feature.spectral_rolloff(y=y, sr=sr)
-
-    extra_features = np.array([
-        np.mean(rms), np.std(rms),
-        np.mean(zcr), np.std(zcr),
-        np.mean(centroid), np.std(centroid),
-        np.mean(bandwidth), np.std(bandwidth),
-        np.mean(rolloff), np.std(rolloff)
-    ])
-
-    features = np.concatenate([mfcc_mean, mfcc_std, extra_features])
-    return features.reshape(1, -1)
-
-
-@app.route("/")
+@app.route('/', methods=['GET'])
 def home():
-    return render_template("index.html")
+    return jsonify({"message": "Heart Disease Prediction API is active on Vercel."})
 
-
-@app.route("/predict", methods=["POST"])
+@app.route('/predict', methods=['POST'])
 def predict():
-    if "audio" not in request.files:
-        return jsonify({"error": "No audio file uploaded"}), 400
-
-    file = request.files["audio"]
-    if file.filename == "" or not file.filename.lower().endswith(".wav"):
-        return jsonify({"error": "Please upload a valid .wav file"}), 400
-
-    # Save temporarily so librosa can read it cleanly
-    with tempfile.NamedTemporaryFile(delete=False, suffix=".wav") as tmp:
-        file.save(tmp.name)
-        temp_path = tmp.name
-
     try:
-        features = extract_features(temp_path)
-        features_scaled = scaler.transform(features)
+        
+        data = request.get_json()
+        
+        
+        features = [
+            float(data.get('age')),
+            float(data.get('sex')),
+            float(data.get('cp')),
+            float(data.get('trestbps')),
+            float(data.get('chol')),
+            float(data.get('fbs')),
+            float(data.get('restecg')),
+            float(data.get('thalach')),
+            float(data.get('exang')),
+            float(data.get('oldpeak')),
+            float(data.get('slope')),
+            float(data.get('ca')),
+            float(data.get('thal'))
+        ]
+        
+        features_array = np.array(features).reshape(1, -1)
+        features_scaled = scaler.transform(features_array)
+        
 
-        start = time.perf_counter()
-        prob = float(model.predict(features_scaled, verbose=0)[0][0])
-        inference_ms = round((time.perf_counter() - start) * 1000, 2)
-
-        is_abnormal = prob > 0.5
-        confidence = prob if is_abnormal else (1.0 - prob)
-
+        prediction = model.predict(features_scaled)
+        probability = model.predict_proba(features_scaled)[0][1]
+        
         return jsonify({
-            "prediction": "Abnormal (Fault Detected)" if is_abnormal else "Normal",
-            "is_abnormal": is_abnormal,
-            "confidence": round(confidence * 100, 2),
-            "fault_probability": round(prob * 100, 2),
-            "inference_ms": inference_ms
+            "prediction": int(prediction[0]),
+            "probability": round(float(probability), 4),
+            "status": "High Risk" if prediction[0] == 1 else "Low Risk"
         })
+        
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
-    finally:
-        if os.path.exists(temp_path):
-            os.remove(temp_path)
+        return jsonify({"error": str(e)}), 400
 
-
-if __name__ == "__main__":
+if __name__ == '__main__':
     app.run(debug=True)
